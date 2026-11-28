@@ -459,7 +459,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
           <div class="metric-name">Kcal</div>
           <div class="metric-sub">Skutečný denní příjem</div>
         </div>
-        <input id="kcalInput" class="num-input" type="number" min="0" inputmode="numeric" placeholder="např. 1580" aria-label="Kcal">
+        <input id="kcalInput" class="num-input" type="number" min="0" inputmode="numeric" autocomplete="off" placeholder="např. 1580" aria-label="Kcal">
         <div class="unit">kcal</div>
       </div>
       <div class="input-row">
@@ -467,7 +467,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
           <div class="metric-name">Bílkoviny</div>
           <div class="metric-sub">Celkem za den</div>
         </div>
-        <input id="proteinInput" class="num-input" type="number" min="0" inputmode="decimal" step="0.1" placeholder="např. 101" aria-label="Bílkoviny">
+        <input id="proteinInput" class="num-input" type="number" min="0" inputmode="decimal" step="0.1" autocomplete="off" placeholder="např. 101" aria-label="Bílkoviny">
         <div class="unit">g</div>
       </div>
     </section>
@@ -917,6 +917,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   };
 
   let selectedDate = todayLocal();
+  let renderedDayKey = null;
   let weekAnchor = mondayOf(selectedDate);
   let monthAnchor = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
   let customFrom = '';
@@ -1101,14 +1102,20 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
 
   function renderDay(){
     const d=dayData(selectedDate);
+    renderedDayKey=dateKey(selectedDate);
     document.getElementById('dayLabel').textContent=formatDate(selectedDate);
-    document.getElementById('kcalInput').value=d.kcal ?? '';
-    document.getElementById('proteinInput').value=d.protein ?? '';
+    renderDayValues(d);
+  }
+
+  function renderDayValues(d){
+    const kcalValue=d?.kcal ?? '';
+    document.getElementById('kcalInput').value=kcalValue;
+    document.getElementById('proteinInput').value=d?.protein ?? '';
     document.getElementById('dayTdee').textContent=fmtNum(app.settings.tdee);
 
-    const kcal=numeric(d.kcal);
+    const kcal=numeric(kcalValue);
     const box=document.getElementById('dayBalance');
-    if(kcal===null || d.kcal===''){
+    if(kcal===null || kcalValue===''){
       box.textContent='—';
       box.className='balance-number';
     }else{
@@ -1124,6 +1131,16 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
         box.className='balance-number';
       }
     }
+  }
+
+  function activeDayView(){
+    const view=document.getElementById('dayView');
+    return !view.classList.contains('hidden') && renderedDayKey===dateKey(selectedDate) ? view : null;
+  }
+
+  function restoreDayValues(){
+    if(!activeDayView()) return;
+    renderDayValues(app.days[renderedDayKey]);
   }
 
   function weekEntries(){
@@ -2483,11 +2500,20 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     renderCustom();
   });
 
-  document.getElementById('kcalInput').addEventListener('input',e=>{
-    dayData(selectedDate).kcal=e.target.value;save();renderDay();renderCompletenessStatus();
-  });
-  document.getElementById('proteinInput').addEventListener('input',e=>{
-    dayData(selectedDate).protein=e.target.value;save();renderCompletenessStatus();
+  for(const [id,field] of [['kcalInput','kcal'],['proteinInput','protein']]){
+    document.getElementById(id).addEventListener('input',e=>{
+      const view=activeDayView(), input=e.currentTarget;
+      if(!view || e.target!==input || !input.isConnected ||
+         !view.contains(input) || document.getElementById(id)!==input) return;
+      dayData(selectedDate)[field]=input.value;
+      save();
+      if(field==='kcal') renderDay();
+      renderCompletenessStatus();
+    });
+  }
+  window.addEventListener('pageshow',()=>setTimeout(restoreDayValues,0));
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible') restoreDayValues();
   });
   document.getElementById('prevDay').addEventListener('click',()=>{selectedDate=addDays(selectedDate,-1);renderDay()});
   document.getElementById('nextDay').addEventListener('click',()=>{selectedDate=addDays(selectedDate,1);renderDay()});
