@@ -385,24 +385,34 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--text);outline-o
 }
 .weight-kcal-heading-title{font-size:1.04rem;font-weight:800;line-height:1.2}
 .weight-kcal-heading-subtitle{margin-top:3px;color:var(--text);opacity:.72;font-size:.75rem;line-height:1.25}
+#weightKcalView{--weight-kcal-weight:#173b82;--weight-kcal-kcal:#007970}
+@media screen and (prefers-color-scheme: dark){
+  #weightKcalView{--weight-kcal-weight:#7b9ff5;--weight-kcal-kcal:#61e6cf}
+}
 .weight-kcal-chart{min-height:280px;overflow:hidden;border:1px solid var(--line);border-radius:15px;background:var(--soft2)}
 .weight-kcal-chart svg{display:block;width:100%;height:280px}
 .weight-kcal-chart .axis,.weight-kcal-chart .grid{stroke:var(--line);vector-effect:non-scaling-stroke}
 .weight-kcal-chart .grid{opacity:.6}
-.weight-kcal-chart .weight-line{fill:none;stroke:var(--accent);stroke-width:2.6;vector-effect:non-scaling-stroke}
-.weight-kcal-chart .kcal-line{fill:none;stroke:var(--accent-2);stroke-width:2.6;vector-effect:non-scaling-stroke}
-.weight-kcal-chart .weight-point{fill:var(--card);stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
-.weight-kcal-chart .kcal-point{fill:var(--accent-2);stroke:var(--card);stroke-width:1;vector-effect:non-scaling-stroke}
+.weight-kcal-chart .axis.weight-axis{stroke:var(--weight-kcal-weight)}
+.weight-kcal-chart .axis.kcal-axis{stroke:var(--weight-kcal-kcal)}
+.weight-kcal-chart .weight-line{fill:none;stroke:var(--weight-kcal-weight);stroke-width:3.6;vector-effect:non-scaling-stroke}
+.weight-kcal-chart .kcal-line{fill:none;stroke:var(--weight-kcal-kcal);stroke-width:2;vector-effect:non-scaling-stroke}
+.weight-kcal-chart .weight-point{fill:var(--soft2);stroke:var(--weight-kcal-weight);stroke-width:2;vector-effect:non-scaling-stroke}
+.weight-kcal-chart .kcal-point{fill:var(--weight-kcal-kcal);stroke:var(--soft2);stroke-width:1;vector-effect:non-scaling-stroke}
 .weight-kcal-chart text{fill:var(--text);opacity:.72;font-family:inherit;font-size:11px}
+.weight-kcal-chart text.weight-axis{fill:var(--weight-kcal-weight);opacity:1}
+.weight-kcal-chart text.kcal-axis{fill:var(--weight-kcal-kcal);opacity:1}
 .weight-kcal-legend{display:flex;justify-content:center;gap:20px;flex-wrap:wrap;margin-bottom:10px;font-weight:750}
 .weight-kcal-legend-item{display:flex;align-items:center;gap:7px}
-.weight-kcal-legend-line{width:30px;border-top:3px solid var(--accent);border-radius:99px}
-.weight-kcal-legend-line.kcal{border-color:var(--accent-2)}
-.weight-kcal-legend-line.weight{position:relative}
-.weight-kcal-legend-line.weight::after{
-  content:'';position:absolute;left:10px;top:-6px;width:7px;height:7px;border:2px solid var(--accent);
-  border-radius:50%;background:var(--card)
+.weight-kcal-legend-line{position:relative;width:30px;border-top:3px solid var(--weight-kcal-weight);border-radius:99px}
+.weight-kcal-legend-line.kcal{border-top:2px solid var(--weight-kcal-kcal)}
+.weight-kcal-legend-line::after{
+  content:'';position:absolute;left:50%;transform:translateX(-50%);box-sizing:border-box;border-radius:50%
 }
+.weight-kcal-legend-line.weight::after{
+  top:-7px;width:11px;height:11px;border:2px solid var(--weight-kcal-weight);background:var(--card)
+}
+.weight-kcal-legend-line.kcal::after{top:-4px;width:6px;height:6px;background:var(--weight-kcal-kcal)}
 .weight-kcal-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .weight-kcal-summary .stat{padding:12px 10px;min-width:0}
 .weight-kcal-summary .stat-value{font-size:1.22rem;overflow-wrap:anywhere}
@@ -1810,22 +1820,22 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
       const yy=margin.top+ratio*plotHeight;
       svg.appendChild(svgElement('line',{x1:margin.left,y1:yy,x2:width-margin.right,y2:yy,class:'grid'}));
       if(weightScale){
-        const label=svgElement('text',{x:margin.left-7,y:yy+4,'text-anchor':'end'});
+        const label=svgElement('text',{x:margin.left-7,y:yy+4,'text-anchor':'end',class:'weight-axis'});
         label.textContent=fmtNum(weightScale.max-ratio*(weightScale.max-weightScale.min),1);
         svg.appendChild(label);
       }
       if(kcalScale){
-        const label=svgElement('text',{x:width-margin.right+7,y:yy+4,'text-anchor':'start'});
+        const label=svgElement('text',{x:width-margin.right+7,y:yy+4,'text-anchor':'start',class:'kcal-axis'});
         label.textContent=fmtNum(Math.round(kcalScale.max-ratio*(kcalScale.max-kcalScale.min)));
         svg.appendChild(label);
       }
     });
     svg.appendChild(svgElement('line',{x1:margin.left,y1:margin.top+plotHeight,x2:width-margin.right,y2:margin.top+plotHeight,class:'axis'}));
-    svg.appendChild(svgElement('line',{x1:margin.left,y1:margin.top,x2:margin.left,y2:margin.top+plotHeight,class:'axis'}));
-    svg.appendChild(svgElement('line',{x1:width-margin.right,y1:margin.top,x2:width-margin.right,y2:margin.top+plotHeight,class:'axis'}));
+    svg.appendChild(svgElement('line',{x1:margin.left,y1:margin.top,x2:margin.left,y2:margin.top+plotHeight,class:'axis weight-axis'}));
+    svg.appendChild(svgElement('line',{x1:width-margin.right,y1:margin.top,x2:width-margin.right,y2:margin.top+plotHeight,class:'axis kcal-axis'}));
 
-    const leftUnit=svgElement('text',{x:4,y:15});leftUnit.textContent='Váha (kg)';svg.appendChild(leftUnit);
-    const rightUnit=svgElement('text',{x:width-4,y:15,'text-anchor':'end'});rightUnit.textContent='Kcal';svg.appendChild(rightUnit);
+    const leftUnit=svgElement('text',{x:4,y:15,class:'weight-axis'});leftUnit.textContent='Váha (kg)';svg.appendChild(leftUnit);
+    const rightUnit=svgElement('text',{x:width-4,y:15,'text-anchor':'end',class:'kcal-axis'});rightUnit.textContent='Kcal';svg.appendChild(rightUnit);
     const rangeDays=endOrdinal-startOrdinal;
     const tickOffsets=rangeDays===0?[0]:[0,Math.round(rangeDays/2),rangeDays];
     [...new Set(tickOffsets)].forEach((offset,index,all)=>{
@@ -1841,7 +1851,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
         svg.appendChild(svgElement('path',{d:path,class:'weight-line'}));
       }
       data.weights.forEach(entry=>{
-        const point=svgElement('circle',{cx:x(entry.date).toFixed(2),cy:weightY(entry.number).toFixed(2),r:3,class:'weight-point'});
+        const point=svgElement('circle',{cx:x(entry.date).toFixed(2),cy:weightY(entry.number).toFixed(2),r:4,class:'weight-point'});
         const title=svgElement('title');
         title.textContent=`${formatWeightDate(entry.date)}: ${displayWeight(entry.value)} kg`;
         point.appendChild(title);svg.appendChild(point);
