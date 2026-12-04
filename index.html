@@ -242,11 +242,13 @@ button{touch-action:manipulation}
 .progress > div{height:100%;background:var(--accent);width:0}
 .chart{padding-top:4px}
 .chart-title{font-size:.88rem;font-weight:750;margin-bottom:10px}
-.bar-area{height:190px;display:flex;align-items:end;gap:8px;border-bottom:1px solid var(--line);padding:0 4px 4px}
+.bar-area{height:190px;display:flex;flex-direction:column;border-bottom:1px solid var(--line);padding:0 4px 4px}
+.bar-plot{position:relative;display:flex;align-items:end;gap:8px;flex:1;min-height:0}
+.bar-labels{display:flex;gap:8px}
 .bar-wrap{flex:1;text-align:center;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end}
 .bar{width:70%;margin:auto auto 0;background:linear-gradient(var(--accent-2),var(--accent));border-radius:7px 7px 2px 2px;min-height:2px}
-.bar-label{font-size:.74rem;margin-top:6px;color:var(--muted)}
-.tdee-line{position:relative;height:0;border-top:1.5px dashed var(--accent);opacity:.65}
+.bar-label{flex:1;min-width:0;text-align:center;font-size:.74rem;margin-top:6px;color:var(--muted)}
+.tdee-line{position:absolute;left:0;right:0;height:0;border-top:1.5px dashed var(--accent);opacity:.65;pointer-events:none}
 .tdee-line span{
   position:absolute;right:0;bottom:4px;font-size:.72rem;background:var(--card);padding-left:5px;color:var(--accent)
 }
@@ -531,8 +533,12 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
 
     <section class="card chart">
       <div class="chart-title">Příjem (kcal) za zapsané dny</div>
-      <div class="tdee-line" id="weekTdeeLine"><span>TDEE 1800 kcal</span></div>
-      <div class="bar-area" id="weekBars"></div>
+      <div class="bar-area">
+        <div class="bar-plot" id="weekBars">
+          <div class="tdee-line" id="weekTdeeLine"><span>TDEE 1800 kcal</span></div>
+        </div>
+        <div class="bar-labels" id="weekBarLabels"></div>
+      </div>
       <div class="notice">Průměr počítáme jen ze dnů, které mají zadané kcal.</div>
     </section>
   </section>
@@ -927,6 +933,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   };
 
   let selectedDate = todayLocal();
+  let followsToday = true;
   let renderedDayKey = null;
   let weekAnchor = mondayOf(selectedDate);
   let monthAnchor = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1);
@@ -973,8 +980,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     return app.days[k];
   }
   function numeric(v){
-    const n=Number(String(v).replace(',','.'));
-    return Number.isFinite(n) ? n : null;
+    if(typeof v!=='string' && typeof v!=='number') return null;
+    const raw=String(v).trim().replace(',','.');
+    if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)) return null;
+    const n=Number(raw);
+    return Number.isFinite(n) && n>=0 ? (n===0?0:n) : null;
   }
 
   function load(){
@@ -1042,6 +1052,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   }
 
   function showMain(view){
+    updateDefaultDate();
     lastMainView=view;
     document.querySelectorAll('#mainTabs .tab').forEach(b=>{
       const active=b.dataset.view===view;
@@ -1111,10 +1122,9 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   }
 
   function renderDay(){
-    const d=dayData(selectedDate);
     renderedDayKey=dateKey(selectedDate);
     document.getElementById('dayLabel').textContent=formatDate(selectedDate);
-    renderDayValues(d);
+    renderDayValues(app.days[renderedDayKey]);
   }
 
   function renderDayValues(d){
@@ -1125,7 +1135,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
 
     const kcal=numeric(kcalValue);
     const box=document.getElementById('dayBalance');
-    if(kcal===null || kcalValue===''){
+    if(kcal===null){
       box.textContent='—';
       box.className='balance-number';
     }else{
@@ -1149,8 +1159,24 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   }
 
   function restoreDayValues(){
-    if(!activeDayView()) return;
-    renderDayValues(app.days[renderedDayKey]);
+    const changed=updateDefaultDate();
+    if(document.getElementById('dayView').classList.contains('hidden')) return;
+    if(changed || renderedDayKey!==dateKey(selectedDate)) renderDay();
+    else if(activeDayView()) renderDayValues(app.days[renderedDayKey]);
+    if(changed) renderCompletenessStatus();
+  }
+
+  function updateDefaultDate(){
+    if(!followsToday) return false;
+    const today=todayLocal();
+    if(dateKey(selectedDate)===dateKey(today)) return false;
+    selectedDate=today;
+    return true;
+  }
+
+  function selectDay(date,follow=false){
+    followsToday=follow;
+    selectedDate=cloneDate(date);
   }
 
   function weekEntries(){
@@ -1166,8 +1192,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     for(const e of entries){
       if(!e.data) continue;
       const k=numeric(e.data.kcal), p=numeric(e.data.protein);
-      if(k!==null && e.data.kcal!=='') kcalVals.push(k);
-      if(p!==null && e.data.protein!=='') proteinVals.push(p);
+      if(k!==null) kcalVals.push(k);
+      if(p!==null) proteinVals.push(p);
     }
     const avgKcal=kcalVals.length?kcalVals.reduce((a,b)=>a+b,0)/kcalVals.length:null;
     const avgProtein=proteinVals.length?proteinVals.reduce((a,b)=>a+b,0)/proteinVals.length:null;
@@ -1176,9 +1202,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   }
 
   function customMetricValue(value){
-    if(csvValueMissing(value)) return null;
-    const parsed=numeric(value);
-    return parsed!==null && parsed>=0 ? parsed : null;
+    return numeric(value);
   }
 
   function customStats(from,to){
@@ -1328,24 +1352,31 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     setBalanceStat(document.getElementById('weekAvgBalanceLabel'),document.getElementById('weekAvgBalance'),avgWeekNet,'avg');
     setBalanceStat(document.getElementById('weekTotalBalanceLabel'),document.getElementById('weekTotalBalance'),a.net,'total');
     document.getElementById('weekAvgBalanceNote').textContent=a.kcalCount
-      ? `počítáno z ${a.kcalCount} zapsaných ${a.kcalCount===1?'dne':'dnů'}`
+      ? (a.kcalCount===1?'počítáno z 1 zapsaného dne':`počítáno z ${a.kcalCount} zapsaných dnů`)
       : 'jen ze dnů se zadanými kcal';
 
     const bars=document.getElementById('weekBars');
+    const labels=document.getElementById('weekBarLabels');
+    const line=document.getElementById('weekTdeeLine');
     bars.innerHTML='';
+    labels.innerHTML='';
     const max=Math.max(app.settings.tdee*1.25,...entries.map(e=>numeric(e.data?.kcal)||0),1);
     entries.forEach(e=>{
       const kcal=numeric(e.data?.kcal);
       const h=kcal===null?0:Math.max(2,Math.min(100,(kcal/max)*100));
       const w=document.createElement('div');
       w.className='bar-wrap';
-      w.innerHTML=`<div class="bar" style="height:${h}%;" title="${kcal===null?'':kcal+' kcal'}"></div><div class="bar-label">${DAY_NAMES[e.date.getDay()]}</div>`;
+      w.innerHTML=`<div class="bar" style="height:${h}%;" ${kcal===null?'hidden':''} title="${kcal===null?'':kcal+' kcal'}"></div>`;
       bars.appendChild(w);
+      const label=document.createElement('div');
+      label.className='bar-label';
+      label.textContent=DAY_NAMES[e.date.getDay()];
+      labels.appendChild(label);
     });
-    const line=document.getElementById('weekTdeeLine');
     const pctLine=Math.max(0,Math.min(100,(app.settings.tdee/max)*100));
-    line.style.transform=`translateY(${190*(1-pctLine)}px)`;
+    line.style.bottom=`${pctLine}%`;
     line.querySelector('span').textContent=`TDEE ${fmtNum(app.settings.tdee)} kcal`;
+    bars.appendChild(line);
   }
 
   function monthEntries(){
@@ -1353,7 +1384,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     const days=new Date(y,m+1,0).getDate(), out=[];
     for(let i=1;i<=days;i++){
       const date=new Date(y,m,i), d=app.days[dateKey(date)];
-      if(d && (d.kcal!=='' || d.protein!=='')) out.push({date,data:d});
+      if(hasDayData(d)) out.push({date,data:d});
     }
     return out;
   }
@@ -1368,7 +1399,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     setBalanceStat(document.getElementById('monthAvgBalanceLabel'),document.getElementById('monthAvgBalance'),avgMonthNet,'avg');
     setBalanceStat(document.getElementById('monthTotalBalanceLabel'),document.getElementById('monthTotalBalance'),a.net,'total');
     document.getElementById('monthAvgBalanceNote').textContent=a.kcalCount
-      ? `počítáno z ${a.kcalCount} zapsaných ${a.kcalCount===1?'dne':'dnů'}`
+      ? (a.kcalCount===1?'počítáno z 1 zapsaného dne':`počítáno z ${a.kcalCount} zapsaných dnů`)
       : 'jen ze dnů se zadanými kcal';
 
     const list=document.getElementById('monthList');
@@ -1380,7 +1411,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     entries.forEach(e=>{
       const k=numeric(e.data.kcal), p=numeric(e.data.protein);
       let bal='—', cls='';
-      if(k!==null && e.data.kcal!==''){
+      if(k!==null){
         const net=Math.round(k-app.settings.tdee);
         if(net<0){bal=`−${fmtNum(Math.abs(net))}`;cls='net-neg'}
         else if(net>0){bal=`+${fmtNum(net)}`;cls='net-pos'}
@@ -1393,7 +1424,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
         <span class="r">${k===null?'—':fmtNum(k)}</span>
         <span class="r">${p===null?'—':fmtNum(p,1)}${p===null?'':' g'}</span>
         <span class="r ${cls}">${bal}</span>`;
-      row.addEventListener('click',()=>{selectedDate=cloneDate(e.date);showMain('day')});
+      row.addEventListener('click',()=>{selectDay(e.date);showMain('day')});
       list.appendChild(row);
     });
   }
@@ -2011,6 +2042,10 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     return value===null || value===undefined || String(value).trim()==='';
   }
 
+  function hasDayData(d){
+    return !csvValueMissing(d?.kcal) || !csvValueMissing(d?.protein);
+  }
+
   function formatDayCount(count){
     const mod10=count%10, mod100=count%100;
     if(count===1) return '1 den';
@@ -2021,7 +2056,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   function firstBalansDataDate(){
     const key=Object.keys(app.days || {}).filter(validIsoDate).sort().find(date=>{
       const d=app.days[date];
-      return !csvValueMissing(d?.kcal) || !csvValueMissing(d?.protein);
+      return hasDayData(d);
     });
     return key?parseDateKey(key):null;
   }
@@ -2052,7 +2087,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
       button.className='data-completeness-day';
       button.textContent=`${item.date.getDate()}. ${item.date.getMonth()+1}. ${item.date.getFullYear()} – ${item.fields.join(' a ')}`;
       button.addEventListener('click',()=>{
-        selectedDate=cloneDate(item.date);
+        selectDay(item.date);
         showMain('day');
         window.scrollTo({top:0,behavior:'smooth'});
       });
@@ -2070,8 +2105,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     for(let dt=cloneDate(from);dt<=checkTo;dt=addDays(dt,1)){
       const d=app.days[dateKey(dt)];
       const fields=[];
-      if(csvValueMissing(d?.kcal)) fields.push('kcal');
-      if(csvValueMissing(d?.protein)) fields.push('bílkoviny');
+      if(numeric(d?.kcal)===null) fields.push('kcal');
+      if(numeric(d?.protein)===null) fields.push('bílkoviny');
       if(fields.length) missing.push({date:cloneDate(dt),fields});
     }
     return missing;
@@ -2390,8 +2425,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     const v=value.trim().replace(',','.');
     if(v==='') return {ok:true,value:''};
     if(!/^-?\d+(?:\.\d+)?$/.test(v)) return {ok:false,value:null};
-    const n=Number(v);
-    return Number.isFinite(n) && n>=0 ? {ok:true,value:String(n)} : {ok:false,value:null};
+    const n=numeric(v);
+    return n!==null ? {ok:true,value:String(n)} : {ok:false,value:null};
   }
 
   function parseBalansCsv(text){
@@ -2412,6 +2447,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
       if(cols.length!==3){errors.push(`Řádek ${rowNo}: očekávám 3 sloupce.`);continue;}
       const [date,kcalRaw,proteinRaw]=cols;
       if(!validIsoDate(date)){errors.push(`Řádek ${rowNo}: neplatné datum „${date}“ (YYYY-MM-DD).`);continue;}
+      if(csvValueMissing(kcalRaw) && csvValueMissing(proteinRaw)) continue;
       if(seen.has(date)){
         errors.push(`Řádek ${rowNo}: datum ${date} je v souboru podruhé (první je řádek ${seen.get(date)}).`);
         continue;
@@ -2423,10 +2459,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
       rows.push({date,kcal:kcal.value,protein:protein.value});
     }
 
-    const hasExisting=date=>{
-      const d=app.days[date];
-      return !!d && (d.kcal!=='' || d.protein!=='');
-    };
+    const hasExisting=date=>hasDayData(app.days[date]);
     const existing=rows.filter(r=>hasExisting(r.date)).length;
     return {rows,errors,existing,newCount:rows.length-existing};
   }
@@ -2457,18 +2490,28 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
 
   function applyCsvImport(mode){
     if(!pendingCsvImport) return;
+    const previousDays=app.days;
+    const nextDays={...previousDays};
     let added=0,updated=0,skipped=0;
     for(const row of pendingCsvImport.rows){
-      const current=app.days[row.date];
-      const exists=!!current && (current.kcal!=='' || current.protein!=='');
+      const current=nextDays[row.date];
+      const exists=hasDayData(current);
       if(mode==='new' && exists){skipped++;continue;}
-      const target=current || {kcal:'',protein:''};
+      const target=current ? {...current} : {kcal:'',protein:''};
       if(row.kcal!=='') target.kcal=row.kcal;
       if(row.protein!=='') target.protein=row.protein;
-      app.days[row.date]=target;
+      nextDays[row.date]=target;
       if(exists) updated++; else added++;
     }
-    save();
+    app.days=nextDays;
+    if((added || updated) && !save()){
+      app.days=previousDays;
+      document.getElementById('csvDialog').close();
+      pendingCsvImport=null;
+      render();
+      alert('CSV import se nepodařilo bezpečně uložit. V aplikaci byla obnovena předchozí data.');
+      return;
+    }
     document.getElementById('csvDialog').close();
     pendingCsvImport=null;
     render();
@@ -2487,6 +2530,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   document.querySelectorAll('#mainTabs .tab').forEach(btn=>{
     btn.addEventListener('click',()=>{
       const v=btn.dataset.view;
+      updateDefaultDate();
       if(v==='week') weekAnchor=mondayOf(selectedDate);
       if(v==='month') monthAnchor=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1);
       if(v==='custom' && !customInitialized){
@@ -2515,6 +2559,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
       const view=activeDayView(), input=e.currentTarget;
       if(!view || e.target!==input || !input.isConnected ||
          !view.contains(input) || document.getElementById(id)!==input) return;
+      if(input.validity.badInput) return;
+      if(!csvValueMissing(input.value) && numeric(input.value)===null){
+        input.value=app.days[renderedDayKey]?.[field] ?? '';
+        return;
+      }
       dayData(selectedDate)[field]=input.value;
       save();
       if(field==='kcal') renderDay();
@@ -2525,9 +2574,9 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='visible') restoreDayValues();
   });
-  document.getElementById('prevDay').addEventListener('click',()=>{selectedDate=addDays(selectedDate,-1);renderDay()});
-  document.getElementById('nextDay').addEventListener('click',()=>{selectedDate=addDays(selectedDate,1);renderDay()});
-  document.getElementById('todayBtn').addEventListener('click',()=>{selectedDate=todayLocal();renderDay()});
+  document.getElementById('prevDay').addEventListener('click',()=>{selectDay(addDays(selectedDate,-1));renderDay()});
+  document.getElementById('nextDay').addEventListener('click',()=>{selectDay(addDays(selectedDate,1));renderDay()});
+  document.getElementById('todayBtn').addEventListener('click',()=>{selectDay(todayLocal(),true);renderDay()});
 
   document.getElementById('prevWeek').addEventListener('click',()=>{weekAnchor=addDays(weekAnchor,-7);renderWeek()});
   document.getElementById('nextWeek').addEventListener('click',()=>{weekAnchor=addDays(weekAnchor,7);renderWeek()});
