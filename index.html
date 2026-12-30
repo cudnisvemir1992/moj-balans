@@ -2366,11 +2366,61 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
     downloadBlob(`vazeni_${fromRaw}_${toRaw}.csv`,csv,'text/csv;charset=utf-8');
   }
 
+  function importRecord(value){
+    return value!==null && typeof value==='object' && !Array.isArray(value);
+  }
+
+  function importDateKey(date){
+    // Date keys must also round-trip through the application's calendar.
+    return validIsoDate(date) && dateKey(parseDateKey(date))===date;
+  }
+
+  function validatedImportedSettings(settings){
+    if(!importRecord(settings)) throw new Error('Nastavení v záloze nemá platný formát.');
+    const clean={...settings};
+    for(const [key,fallback,min] of [['bmr',1562,0],['tdee',1800,1],['proteinTarget',100,1]]){
+      if(!Object.hasOwn(settings,key)){
+        clean[key]=fallback;
+        continue;
+      }
+      const value=numeric(settings[key]);
+      if(value===null || value<min) throw new Error(`Neplatné nastavení: ${key}.`);
+      // A historically saved zero BMR had the default meaning on load.
+      clean[key]=key==='bmr' && value===0 ? fallback : value;
+    }
+    const retiredThemes=['blue','darkblue','neutral','pastel'];
+    if(!Object.hasOwn(settings,'theme') || retiredThemes.includes(settings.theme)) clean.theme='green';
+    else if(!THEMES.some(theme=>theme.id===settings.theme)) throw new Error('Neplatné téma v záloze.');
+    return clean;
+  }
+
+  function validatedImportedDays(days){
+    if(!importRecord(days)) throw new Error('Denní záznamy v záloze nemají platný formát.');
+    const clean={};
+    for(const [date,day] of Object.entries(days)){
+      if(!importDateKey(date) || !importRecord(day)) throw new Error(`Neplatný denní záznam pro „${date}“.`);
+      for(const field of ['kcal','protein']){
+        if(!Object.hasOwn(day,field)) continue;
+        const value=day[field];
+        // Legacy scalar values (including blanks, null, and invalid numeric
+        // text or negatives) must survive intact. Statistics already ignore
+        // invalid numeric values. Reject supplied structural/type errors.
+        if(value!==null && typeof value!=='string' &&
+           !(typeof value==='number' && Number.isFinite(value))){
+          throw new Error(`Neplatná struktura hodnoty ${field} pro ${date}.`);
+        }
+      }
+      clean[date]=day;
+    }
+    return clean;
+  }
+
   function validatedImportedWeights(weights){
-    if(!weights || typeof weights!=='object' || Array.isArray(weights)) throw new Error('Evidence váhy v záloze nemá platný formát.');
+    if(!importRecord(weights)) throw new Error('Evidence váhy v záloze nemá platný formát.');
     const clean={};
     for(const [date,value] of Object.entries(weights)){
-      if(!validIsoDate(date)) throw new Error(`Evidence váhy obsahuje neplatné datum „${date}“.`);
+      if(!importDateKey(date)) throw new Error(`Evidence váhy obsahuje neplatné datum „${date}“.`);
+      if(typeof value!=='string' && typeof value!=='number') throw new Error(`Evidence váhy obsahuje neplatnou hmotnost pro ${date}.`);
       const parsed=parseWeightValue(value);
       if(!parsed.ok) throw new Error(`Evidence váhy obsahuje neplatnou hmotnost pro ${date}.`);
       clean[date]=parsed.value;
@@ -2380,11 +2430,19 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
 
   function prepareJsonImport(text){
     const obj=JSON.parse(text);
-    const data=obj?.data?.days?obj.data:(obj?.days?obj:null);
-    if(!data || !data.settings || typeof data.days!=='object' || Array.isArray(data.days)) throw new Error('Neplatný formát.');
-    const hasWeights=Object.prototype.hasOwnProperty.call(data,'weights');
+    if(!importRecord(obj)) throw new Error('Neplatný formát zálohy.');
+    // Wrapped backups must identify this app and a supported version.
+    // Older unwrapped backups are identified by their settings/days shape.
+    const wrapped=['app','version','data'].some(key=>Object.hasOwn(obj,key));
+    if(wrapped && (obj.app!=='Moj balans' || ![1,2].includes(obj.version) || !importRecord(obj.data))){
+      throw new Error('Záloha nepatří do Moj balans nebo má nepodporovanou verzi.');
+    }
+    const data=wrapped ? obj.data : obj;
+    const settings=validatedImportedSettings(data.settings);
+    const days=validatedImportedDays(data.days);
+    const hasWeights=Object.hasOwn(data,'weights');
     const weights=hasWeights ? validatedImportedWeights(data.weights) : {...(app.weights || {})};
-    return {data:{...data,weights},hasWeights,weightCount:Object.keys(weights).length};
+    return {data:{...data,settings,days,weights},hasWeights,weightCount:Object.keys(weights).length};
   }
 
   function exportJSON(){
@@ -2395,20 +2453,72 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:15px 0}
   async function importJSON(file){
     try{
       const prepared=prepareJsonImport(await file.text());
+      // Check serialization before any write, even for inert historical
+      // metadata: JSON.stringify would otherwise turn non-finite numbers into null.
+      const serialized=JSON.stringify(prepared.data,(_,value)=>{
+        if(typeof value==='number' && !Number.isFinite(value)) throw new Error('Záloha obsahuje neplatné číslo.');
+        return value;
+      });
+      const candidate=JSON.parse(serialized);
       const currentWeightCount=Object.keys(app.weights || {}).length;
       const message=prepared.hasWeights
         ? `Doporučení: nejdřív vytvoř aktuální kompletní JSON zálohu. Import nahradí nastavení, údaje kcal/bílkovin i celou historii váhy (aktuálně ${currentWeightCount}, v záloze ${prepared.weightCount} záznamů). Pokračovat?`
         : 'Doporučení: nejdřív vytvoř aktuální kompletní JSON zálohu. Import nahradí nastavení a údaje kcal/bílkovin. Tato starší záloha neobsahuje váhu, proto současná vážení zůstanou zachována. Pokračovat?';
+      if(!storageOK) throw new Error('Trvalé úložiště není spolehlivě dostupné.');
+      const previousRaw=localStorage.getItem(STORAGE_KEY);
+      // Do not replace weights from a stale tab with an older in-memory copy.
+      if(!prepared.hasWeights && previousRaw!==null){
+        const stored=JSON.parse(previousRaw);
+        if(JSON.stringify(stored?.weights || {})!==JSON.stringify(app.weights || {})){
+          throw new Error('Uložená historie váhy se změnila. Načti znovu uložená data před importem.');
+        }
+      }
       if(!confirm(message)) return;
-      const previousApp=app;
-      app=prepared.data;
-      if(!save()){
+      const previousApp=app, previousMainView=lastMainView;
+      const previousView=['settings','weight','weightKcal'].find(view=>
+        !document.getElementById(view+'View').classList.contains('hidden'));
+      let writeCompleted=false, storageAttempted=false, rollbackFailed=false;
+      try{
+        // Exercise the post-import rendering path on the fully normalized
+        // candidate before persisting it. No data are saved by showMain().
+        app=candidate;
+        showMain('day');
+        storageAttempted=true;
+        if(localStorage.getItem(STORAGE_KEY)!==previousRaw){
+          throw new Error('Uložená data se mezitím změnila.');
+        }
+        localStorage.setItem(STORAGE_KEY,serialized);
+        writeCompleted=true;
+        if(localStorage.getItem(STORAGE_KEY)!==serialized){
+          throw new Error('Uložená data se nepodařilo ověřit.');
+        }
+        // No subsequent load() or storage probe is needed: the validated
+        // candidate is exactly the state just verified in LocalStorage.
+      }catch(e){
         app=previousApp;
-        applyTheme();
-        alert('Zálohu se nepodařilo bezpečně uložit. Předchozí data zůstala beze změny.');
+        if(writeCompleted){
+          try{
+            if(previousRaw===null) localStorage.removeItem(STORAGE_KEY);
+            else localStorage.setItem(STORAGE_KEY,previousRaw);
+            if(localStorage.getItem(STORAGE_KEY)!==previousRaw) throw new Error('Obnovu se nepodařilo ověřit.');
+          }catch(rollbackError){rollbackFailed=true;}
+        }
+        if(storageAttempted) storageOK=false;
+        // Restore the original app even if rendering or storage itself failed.
+        try{
+          lastMainView=previousMainView;
+          if(previousView==='settings') {applyTheme();showSettings();}
+          else if(previousView==='weight') {applyTheme();showWeight();}
+          else if(previousView==='weightKcal') {applyTheme();showWeightKcal();}
+          else showMain(previousMainView);
+          renderStorageNotice();
+        }catch(renderError){}
+        alert(rollbackFailed
+          ? 'Import se nepodařil a obnovu původního zápisu nelze ověřit. Původní data zůstala v otevřené aplikaci; před jejím zavřením vytvoř JSON zálohu.'
+          : 'Zálohu se nepodařilo bezpečně uložit. Předchozí data zůstala beze změny. '+e.message);
         return;
       }
-      load();applyTheme();showMain('day');alert('Záloha byla načtena.');
+      alert('Záloha byla načtena.');
     }catch(e){alert('Import se nepodařil: '+e.message)}
   }
 

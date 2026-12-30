@@ -61,16 +61,23 @@ function harness(initial = fixture()) {
   Object.assign(window,{matchMedia:()=>({addEventListener(){}}),scrollTo(){}});
   const stored=new Map([[STORAGE,JSON.stringify(initial)]]);
   let failWrite=false, failVerify=false, verifyPending=false, writes=0;
+  let confirmAllowed=true, failReadback=false, readbackPending=false;
+  let failRender=false, failRollback=false, rollbackPending=false, onConfirm=null;
+  let confirmations=0, failRead=false;
   const localStorage={
     getItem(key){
+      if(key===STORAGE && failRead){failRead=false;throw new Error('synthetic read failure');}
+      if(key===STORAGE && readbackPending){readbackPending=false;throw new Error('synthetic readback failure');}
       if(key===STORAGE && verifyPending){verifyPending=false;return 'mismatch';}
       return stored.get(key)??null;
     },
     setItem(key,val){
       if(key===STORAGE){
         if(failWrite) throw new Error('synthetic storage quota');
+        if(rollbackPending) throw new Error('synthetic rollback failure');
         writes++;
-        if(failVerify){failVerify=false;verifyPending=true;}
+        if(failVerify){failVerify=false;verifyPending=true;if(failRollback) rollbackPending=true;}
+        if(failReadback){failReadback=false;readbackPending=true;}
       }
       stored.set(key,val);
     },
@@ -78,12 +85,19 @@ function harness(initial = fixture()) {
   };
   const alerts=[];
   const ctx={document,window,localStorage,navigator:{},Date:Clock,Intl,console,
-    alert:msg=>alerts.push(msg),confirm:()=>true,getComputedStyle:()=>({getPropertyValue:()=>''}),
+    alert:msg=>alerts.push(msg),confirm:()=>{confirmations++;onConfirm?.();return confirmAllowed;},
+    getComputedStyle:()=>{
+      if(failRender){failRender=false;throw new Error('synthetic render failure');}
+      return {getPropertyValue:()=>''};
+    },
     setTimeout:fn=>fn()};
   runInNewContext(script,ctx,{filename:'index.html'});
   return {t:ctx.testApi,get,tabs,document,window,alerts,stored,
     now:(y,m,d)=>{now=new Date(y,m-1,d,8).getTime();}, writes:()=>writes,
-    failWrite:()=>{failWrite=true;}, failVerify:()=>{failVerify=true;}};
+    failWrite:()=>{failWrite=true;}, failVerify:()=>{failVerify=true;},
+    failReadback:()=>{failReadback=true;}, failRead:()=>{failRead=true;}, failRender:()=>{failRender=true;},
+    failRollback:()=>{failVerify=true;failRollback=true;}, cancel:()=>{confirmAllowed=false;},
+    confirmations:()=>confirmations,onConfirm:fn=>{onConfirm=fn;}};
 }
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -181,13 +195,13 @@ test('offline cache activation retains other applications and does not access nu
   const source=readFileSync(join(__dirname,'../service-worker.js'),'utf8');
   const ctx={
     self:{addEventListener:(name,fn)=>{handlers[name]=fn;},clients:{claim:async()=>{}}},
-    caches:{keys:async()=>['moj-balans-v1.5','moj-balans-v1.6','moj-ritam-v1','moj-fitness-shell-v4'],
+    caches:{keys:async()=>['moj-balans-v1.5','moj-balans-v1.6','moj-balans-v1.7','moj-ritam-v1','moj-fitness-shell-v4'],
       delete:async name=>{deleted.push(name);}}
   };
   Object.defineProperty(ctx,'localStorage',{get:()=>assert.fail('Cache activation must not touch saved records')});
   runInNewContext(source,ctx);
   await new Promise(resolve=>handlers.activate({waitUntil:resolve}));
-  assert.deepEqual(deleted,['moj-balans-v1.5']);
+  assert.deepEqual(deleted,['moj-balans-v1.5','moj-balans-v1.6']);
 });
 test('4: successful CSV persists only supplied fields, preserving weights and settings',()=>{
   const h=harness(fixture({'2024-02-05':{kcal:'123',protein:'4'}}));
@@ -283,4 +297,188 @@ test('older wrapped and bare JSON backups preserve current weights and raw histo
     assert.deepEqual(plain(bad.t.getApp()),fixture());
     assert.match(bad.alerts[0],/nepodařilo bezpečně uložit/);
   }
+});
+
+const jsonFile = payload => ({text:async()=>JSON.stringify(payload)});
+const wrapped = (data,version=2) => ({app:'Moj balans',version,data});
+
+test('B-02: current v2 JSON restores all records and canonical settings in one verified write',async()=>{
+  const h=harness(fixture({'2024-02-05':{kcal:'123',protein:'4'}}));
+  const data={settings:{bmr:'1450',tdee:'1900',proteinTarget:'95,5',theme:'sea'},
+    days:{'2024-02-29':{kcal:0,protein:'0'},'2024-03-01':{kcal:'123.5',protein:'  '}},
+    weights:{'2024-02-29':'70,50','2024-03-01':71}};
+  await h.t.importJSON(jsonFile(wrapped(data)));
+  const expected={...data,settings:{bmr:1450,tdee:1900,proteinTarget:95.5,theme:'sea'},
+    weights:{'2024-02-29':'70.50','2024-03-01':'71'}};
+  assert.deepEqual(JSON.parse(h.stored.get(STORAGE)),expected);
+  assert.deepEqual(plain(h.t.getApp()),expected);
+  assert.equal(h.writes(),1);
+  assert.equal(h.alerts.at(-1),'Záloha byla načtena.');
+  const reopened=harness(JSON.parse(h.stored.get(STORAGE)));
+  assert.deepEqual(plain(reopened.t.getApp()),expected);
+});
+
+test('B-02: historical removed themes, missing settings fields, missing daily fields and raw values remain compatible',async()=>{
+  for(const theme of ['blue','darkblue','neutral','pastel',undefined]){
+    for(const version of [1,2,null]){
+      const h=harness();
+      const legacy={settings:theme===undefined?{}:{theme},days:{
+        '2024-02-01':{kcal:'-5',protein:null},
+        '2024-02-02':{protein:'legacy text'},
+        '2024-02-03':{kcal:-2},
+        '2024-02-04':{},
+        '2024-02-05':{kcal:0,protein:'1,5',legacyTag:'synthetic'}
+      }};
+      await h.t.importJSON(jsonFile(version===null?legacy:wrapped(legacy,version)));
+      const expected={...legacy,settings:{bmr:1562,tdee:1800,proteinTarget:100,theme:'green'},weights:fixture().weights};
+      assert.deepEqual(JSON.parse(h.stored.get(STORAGE)),expected);
+      assert.deepEqual(plain(h.t.getApp()),expected);
+      assert.equal(h.alerts.at(-1),'Záloha byla načtena.');
+    }
+  }
+});
+
+test('B-02: missing weights preserves current history; explicitly empty weights is a valid, confirmed replacement',async()=>{
+  const current={...fixture(),weights:{'2024-02-01':'71.50','2024-02-02':'71.25'}};
+  for(const version of [1,2,null]){
+    const h=harness(current);
+    const data={settings:current.settings,days:{}};
+    await h.t.importJSON(jsonFile(version===null?data:wrapped(data,version)));
+    assert.deepEqual(JSON.parse(h.stored.get(STORAGE)).weights,current.weights);
+    assert.deepEqual(plain(h.t.getApp().weights),current.weights);
+  }
+  const h=harness(current);
+  await h.t.importJSON(jsonFile(wrapped({...current,weights:{}})));
+  assert.deepEqual(JSON.parse(h.stored.get(STORAGE)).weights,{});
+  assert.equal(h.confirmations(),1);
+});
+
+test('B-02: rejects wrong app, unsupported version, invalid envelopes and malformed JSON without confirming or writing',async()=>{
+  const valid=fixture();
+  const inputs=[
+    'not JSON','null','[]','42',
+    JSON.stringify({...wrapped(valid),app:'Synthetic other app'}),
+    JSON.stringify(wrapped(valid,999)),
+    JSON.stringify(wrapped(valid,'2')),
+    JSON.stringify({data:valid}),
+    JSON.stringify({app:'Moj balans',data:valid}),
+    JSON.stringify({version:2,data:valid}),
+    JSON.stringify({...valid,app:'Synthetic other app',version:2}),
+    JSON.stringify(wrapped(null)),
+    JSON.stringify(wrapped([]))
+  ];
+  for(const text of inputs){
+    const h=harness(), before=h.stored.get(STORAGE), memory=plain(h.t.getApp());
+    await h.t.importJSON({text:async()=>text});
+    assert.equal(h.confirmations(),0,text);
+    assert.equal(h.writes(),0,text);
+    assert.equal(h.stored.get(STORAGE),before,text);
+    assert.deepEqual(plain(h.t.getApp()),memory,text);
+    assert.match(h.alerts.at(-1),/Import se nepodařil/);
+  }
+});
+
+test('B-02: rejects invalid settings, days, dates and weight types before persistence',async()=>{
+  const bad=[
+    {settings:null},{settings:[]},{settings:'text'},
+    {settings:{tdee:{toString:null,valueOf:null}}},
+    {settings:{bmr:-1}},{settings:{tdee:0}},{settings:{proteinTarget:'not numeric'}},
+    {settings:{theme:'unsupported'}},{settings:{theme:null}},{settings:{tdee:true}},
+    {days:null},{days:[]},{days:'text'},
+    {days:{'not-a-date':{kcal:'1'}}},{days:{'2023-02-29':{protein:'1'}}},
+    {days:{'0100-01-01':{kcal:'1'}}},{days:{'2024-02-05':null}},
+    {days:{'2024-02-05':[]}},{days:{'2024-02-05':1}},
+    {days:{'2024-02-05':{kcal:{toString:null,valueOf:null}}}},
+    {days:{'2024-02-05':{protein:[]}}},{days:{'2024-02-05':{kcal:false}}},
+    {weights:null},{weights:[]},{weights:{'2024-02-30':'42'}},
+    {weights:{'2024-02-05':[42]}},{weights:{'2024-02-05':'-1'}},
+    {weights:{'2024-02-05':false}}
+  ];
+  for(const changes of bad){
+    const h=harness(fixture({'2024-02-05':{kcal:'123',protein:'4'}}));
+    const before=h.stored.get(STORAGE), memory=plain(h.t.getApp());
+    await h.t.importJSON(jsonFile(wrapped({...fixture(),...changes})));
+    assert.equal(h.confirmations(),0,JSON.stringify(changes));
+    assert.equal(h.writes(),0,JSON.stringify(changes));
+    assert.equal(h.stored.get(STORAGE),before);
+    assert.deepEqual(plain(h.t.getApp()),memory);
+    assert.match(h.alerts.at(-1),/Import se nepodařil/);
+  }
+  // JSON.parse accepts overflowing numeric literals as Infinity; these
+  // must not be silently converted to null on serialization.
+  for(const text of [
+    '{"settings":{"tdee":1e999},"days":{}}',
+    '{"settings":{},"days":{"2024-02-05":{"kcal":1e999}}}',
+    '{"settings":{},"days":{},"legacyMeta":{"number":1e999}}'
+  ]){
+    const h=harness(), before=h.stored.get(STORAGE);
+    await h.t.importJSON({text:async()=>text});
+    assert.equal(h.stored.get(STORAGE),before);
+    assert.equal(h.writes(),0);
+    assert.equal(h.confirmations(),0);
+  }
+});
+
+test('B-02: cancelling a valid import or failing to read the file leaves the full prior state unchanged',async()=>{
+  for(const fail of ['cancel','file']){
+    const h=harness(fixture({'2024-02-05':{kcal:'123'}}));
+    const before=h.stored.get(STORAGE), state=plain(h.t.getApp());
+    if(fail==='cancel') h.cancel();
+    await h.t.importJSON(fail==='cancel'?jsonFile(wrapped({...fixture(),weights:{}})):
+      {text:async()=>{throw new Error('synthetic read interruption')}});
+    assert.equal(h.writes(),0);
+    assert.equal(h.stored.get(STORAGE),before);
+    assert.deepEqual(plain(h.t.getApp()),state);
+    assert.equal(h.confirmations(),fail==='cancel'?1:0);
+    assert.ok(!h.alerts.includes('Záloha byla načtena.'));
+  }
+});
+
+test('B-02: write, readback mismatch, thrown readback and subsequent render failures preserve old data and never report success',async()=>{
+  for(const mode of ['failWrite','failVerify','failReadback','failRender','failRead']){
+    const h=harness(fixture({'2024-02-05':{kcal:'123',protein:'4'}}));
+    const before=h.stored.get(STORAGE), state=plain(h.t.getApp());
+    h[mode]();
+    await h.t.importJSON(jsonFile(wrapped({...fixture({'2024-02-05':{kcal:'42'}}),weights:{}})));
+    assert.equal(h.stored.get(STORAGE),before,mode);
+    assert.deepEqual(plain(h.t.getApp()),state,mode);
+    assert.ok(!h.alerts.includes('Záloha byla načtena.'),mode);
+    if(['failRender','failRead','failWrite'].includes(mode)) assert.equal(h.writes(),0,mode);
+  }
+});
+
+test('B-02: if storage also refuses rollback, keep original in-memory data and explicitly report unverified recovery',async()=>{
+  const h=harness(fixture({'2024-02-05':{kcal:'123',protein:'4'}}));
+  const state=plain(h.t.getApp());
+  h.failRollback();
+  await h.t.importJSON(jsonFile(wrapped({...fixture(),weights:{}})));
+  assert.deepEqual(plain(h.t.getApp()),state);
+  assert.match(h.alerts.at(-1),/obnovu původního zápisu nelze ověřit/);
+  assert.ok(!h.alerts.includes('Záloha byla načtena.'));
+});
+
+test('B-02: stale weight history and changes during confirmation never cause a competing snapshot to be overwritten',async()=>{
+  const latest={...fixture(),weights:{'2024-02-05':'75.50'}};
+  const competing=JSON.stringify(latest);
+  for(const mode of ['before','during']){
+    const h=harness(), before=plain(h.t.getApp());
+    if(mode==='before') h.stored.set(STORAGE,competing);
+    else h.onConfirm(()=>h.stored.set(STORAGE,competing));
+    await h.t.importJSON(jsonFile(wrapped({settings:fixture().settings,days:{}},1)));
+    assert.equal(h.stored.get(STORAGE),competing);
+    assert.equal(h.writes(),0);
+    assert.deepEqual(plain(h.t.getApp()),before);
+    assert.match(h.alerts.at(-1),/změnila/);
+  }
+});
+
+test('B-02: failed verification restores an originally absent storage key',async()=>{
+  const h=harness();
+  const state=plain(h.t.getApp());
+  h.stored.delete(STORAGE);
+  h.failVerify();
+  await h.t.importJSON(jsonFile(wrapped(fixture({'2024-02-05':{kcal:'42'}}))));
+  assert.equal(h.stored.has(STORAGE),false);
+  assert.deepEqual(plain(h.t.getApp()),state);
+  assert.ok(!h.alerts.includes('Záloha byla načtena.'));
 });
